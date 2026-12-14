@@ -1,0 +1,203 @@
+<!DOCTYPE html> <!-- Tells the browser this is a modern web page -->
+<html lang="en"> <!-- The page is in English -->
+<head> <!-- Settings and styles live here -->
+<meta charset="utf-8"> <!-- Lets dashes and other symbols display correctly -->
+<meta name="viewport" content="width=device-width, initial-scale=1"> <!-- Fits phone screens -->
+<title>Puyat Ka Ba? Dashboard</title> <!-- Name shown on the browser tab -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script> <!-- Draws the charts -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script> <!-- Reads CSV files -->
+<style> /* The look of the page */
+  :root { --red: #B5121B; --gold: #F2B705; } /* School colors */
+  * { box-sizing: border-box; } /* Makes sizing predictable */
+  body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #222; } /* Basic page style */
+  header { background: var(--red); color: #fff; padding: 24px 16px; border-bottom: 8px solid var(--gold); } /* Title banner */
+  h1 { margin: 0 auto; max-width: 1068px; font-size: clamp(1.3rem, 3.5vw, 2rem); } /* Title that shrinks on phones */
+  main { max-width: 1100px; margin: auto; padding: 16px; } /* Centers the content */
+  .controls { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; } /* Row of button and filters */
+  select, input { font-size: 1rem; padding: 6px; max-width: 100%; } /* Easy-to-tap controls */
+  #message { color: var(--red); font-weight: 600; } /* Status and error messages */
+  .cards, .charts { display: grid; gap: 16px; margin-top: 16px; } /* Grid layouts */
+  .cards { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); } /* Summary cards wrap as needed */
+  .charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); } /* Two columns, one on phones */
+  .card { border-top: 6px solid var(--gold); background: #fff8e1; padding: 12px; } /* One summary card */
+  .card b { display: block; font-size: 2rem; color: var(--red); } /* The big number */
+  .box { border: 1px solid #ddd; border-radius: 8px; padding: 12px; height: 320px; min-width: 0; } /* Chart holder */
+  #says { margin-top: 16px; border-left: 8px solid var(--red); background: #fff8e1; padding: 4px 16px; line-height: 1.6; } /* Text box */
+</style> <!-- End of styles -->
+</head> <!-- End of settings -->
+<body> <!-- Everything visible starts here -->
+<header><h1>Puyat Ka Ba? Screen Time and Sleep among Senior High School Students</h1></header> <!-- Study title -->
+<main> <!-- Main content -->
+  <div class="controls"> <!-- File button and filters -->
+    <label>Load a CSV file: <input type="file" id="file" accept=".csv"></label> <!-- Manual file loading -->
+    <label>Grade: <select id="grade"><option>All</option></select></label> <!-- Grade filter -->
+    <label>Strand: <select id="strand"><option>All</option></select></label> <!-- Strand filter -->
+  </div> <!-- End of controls -->
+  <p id="message">Loading data...</p> <!-- Status message -->
+  <div class="cards"> <!-- Four summary cards -->
+    <div class="card">Respondents<b id="n">–</b></div> <!-- Count -->
+    <div class="card">Average screen hours<b id="screen">–</b></div> <!-- Screen average -->
+    <div class="card">Average sleep hours<b id="sleep">–</b></div> <!-- Sleep average -->
+    <div class="card">Sleeping less than 8 hours<b id="under">–</b></div> <!-- Percent under 8 -->
+  </div> <!-- End of cards -->
+  <div class="charts"> <!-- Five charts -->
+    <div class="box"><canvas id="apps"></canvas></div> <!-- Top app chart -->
+    <div class="box"><canvas id="hist"></canvas></div> <!-- Sleep histogram -->
+    <div class="box"><canvas id="scatter"></canvas></div> <!-- Scatter plot -->
+    <div class="box"><canvas id="rested"></canvas></div> <!-- Rested by bedtime -->
+    <div class="box"><canvas id="strands"></canvas></div> <!-- Strand doughnut -->
+  </div> <!-- End of charts -->
+  <section id="says"><h2>What the data says</h2><p id="text">No data yet.</p></section> <!-- Automatic summary -->
+</main> <!-- End of main content -->
+
+<script> // The program starts here
+// ===================== CONFIG (you may edit this) =====================
+const DATA_URL = "data.csv"; // File name, or a published Google Sheet CSV link
+// ======================================================================
+
+let allRows = []; // Holds every valid response
+const charts = {}; // Remembers charts so they can be redrawn
+const BEDTIMES = ["Before 9 PM", "9–10 PM", "10–11 PM", "11 PM–12 MN", "After 12 MN"]; // Time order
+const byId = id => document.getElementById(id); // Shortcut to find a page element
+const average = list => list.reduce((sum, x) => sum + x, 0) / list.length; // Total divided by count
+const validHours = x => Number.isFinite(x) && x >= 0 && x <= 24; // Is it a number from 0 to 24?
+const toNumber = s => s.trim() === "" ? NaN : Number(s); // Blank cells are not zero
+
+function readCSV(text) { // Turns CSV text into clean records
+  const table = Papa.parse(text, { skipEmptyLines: true }).data; // Split into rows and columns
+  allRows = table.slice(1) // Skip the header row
+    .map(row => { // Read each column by its POSITION
+      const c = i => (row[i] || "").trim(); // Get one cell safely
+      return { // One student's record (column 0 is Timestamp)
+        consent: c(1), grade: c(2), strand: c(3), // Column 4 (Sex) is not used here
+        screen: toNumber(c(5)), sleep: toNumber(c(6)), // Hour columns
+        bed: c(7).replace(/-/g, "–"), app: c(8), // Treat both kinds of dash the same
+        rested: toNumber(c(9)) // Column 10 (SleepyDays) is not used here
+      }; // End of record
+    }) // End of reading
+    .filter(r => r.consent.startsWith("Yes") && validHours(r.screen) && validHours(r.sleep)); // Keep valid rows
+  fillFilter("grade", "grade"); // Build the Grade choices
+  fillFilter("strand", "strand"); // Build the Strand choices
+  byId("message").textContent = allRows.length // Did we find anything?
+    ? "Data loaded: " + allRows.length + " valid responses." // Success message
+    : "No valid rows found. Please check the column order in your file."; // Problem message
+  update(); // Draw everything
+} // End of readCSV
+
+function fillFilter(id, field) { // Fills one dropdown from the data
+  const values = [...new Set(allRows.map(r => r[field]))].filter(v => v).sort(); // Unique values
+  byId(id).replaceChildren(new Option("All"), ...values.map(v => new Option(v))); // Replace the choices
+} // End of fillFilter
+
+function countBy(rows, field) { // Counts students in each category
+  const counts = {}; // Empty tally
+  rows.forEach(r => { if (r[field]) counts[r[field]] = (counts[r[field]] || 0) + 1; }); // Add one each time
+  return counts; // Give back the tally
+} // End of countBy
+
+function correlation(rows) { // Pearson r between screen and sleep
+  if (rows.length < 2) return null; // Need at least two students
+  const mx = average(rows.map(r => r.screen)); // Mean screen hours
+  const my = average(rows.map(r => r.sleep)); // Mean sleep hours
+  let xy = 0, xx = 0, yy = 0; // Running totals
+  rows.forEach(r => { // Go through each student
+    const dx = r.screen - mx, dy = r.sleep - my; // Distance from each mean
+    xy += dx * dy; xx += dx * dx; yy += dy * dy; // Add to the totals
+  }); // End of loop
+  return xx && yy ? xy / Math.sqrt(xx * yy) : null; // The r formula (avoids dividing by zero)
+} // End of correlation
+
+function draw(id, type, title, labels, values, xTitle, yTitle) { // Draws or redraws one chart
+  if (charts[id]) charts[id].destroy(); // Remove the old chart
+  const round = type === "doughnut"; // Doughnuts have no axes
+  charts[id] = new Chart(byId(id), { // Make the new chart
+    type: type, // Kind of chart
+    data: { labels: labels, datasets: [{ data: values, // What to plot
+      backgroundColor: round ? ["#B5121B", "#F2B705", "#7a0c12", "#ffd966", "#d9636a", "#999999"] : "#B5121B", // Colors
+      borderColor: "#F2B705", borderWidth: type === "bar" ? 2 : 0 }] }, // Gold outline on bars
+    options: { // Chart settings
+      maintainAspectRatio: false, // Fill the box
+      plugins: { title: { display: true, text: title }, legend: { display: round, position: "bottom" } }, // Title and legend
+      scales: round ? {} : { // Axis settings
+        x: { title: { display: !!xTitle, text: xTitle } }, // Horizontal label
+        y: { beginAtZero: true, title: { display: true, text: yTitle } } // Vertical label
+      } // End of axes
+    } // End of settings
+  }); // End of chart
+} // End of draw
+
+function update() { // Refreshes cards, charts and text
+  const g = byId("grade").value, s = byId("strand").value; // Chosen filters
+  const rows = allRows.filter(r => (g === "All" || r.grade === g) && (s === "All" || r.strand === s)); // Apply filters
+  const n = rows.length; // Number of students shown
+  const screen = n ? average(rows.map(r => r.screen)).toFixed(2) : "–"; // Average screen time
+  const sleep = n ? average(rows.map(r => r.sleep)).toFixed(2) : "–"; // Average sleep
+  const under = n ? (rows.filter(r => r.sleep < 8).length / n * 100).toFixed(1) + "%" : "–"; // Percent under 8
+  byId("n").textContent = n; // Show the count
+  byId("screen").textContent = screen; // Show screen average
+  byId("sleep").textContent = sleep; // Show sleep average
+  byId("under").textContent = under; // Show the percentage
+
+  const apps = Object.entries(countBy(rows, "app")).sort((a, b) => b[1] - a[1]); // Most popular first
+  draw("apps", "bar", "Students per top app", apps.map(a => a[0]), apps.map(a => a[1]), "", "Students"); // App chart
+
+  const bins = rows.map(r => Math.floor(r.sleep)); // 6.5 hours goes in the 6 bin
+  const low = n ? Math.min(...bins) : 0, high = n ? Math.max(...bins) : -1; // First and last bins
+  const labels = [], counts = []; // Histogram lists
+  for (let h = low; h <= high; h++) { // Go through each 1-hour bin
+    labels.push(h + " to <" + (h + 1)); // Bin label
+    counts.push(bins.filter(b => b === h).length); // Students in this bin
+  } // End of loop
+  draw("hist", "bar", "Histogram of sleep hours", labels, counts, "Hours of sleep", "Students"); // Histogram
+  charts.hist.data.datasets[0].categoryPercentage = 1; // Remove space between groups
+  charts.hist.data.datasets[0].barPercentage = 1; // Make bars touch
+  charts.hist.update(); // Apply the change
+
+  const r = correlation(rows); // Compute r
+  const rText = r === null ? "not available" : r.toFixed(2); // Format r
+  draw("scatter", "scatter", "Screen vs sleep hours (r = " + rText + ")", [], // Scatter plot title
+    rows.map(p => ({ x: p.screen, y: p.sleep })), "Screen hours", "Sleep hours"); // One dot per student
+
+  const rested = BEDTIMES.map(time => { // Work through bedtimes in order
+    const scores = rows.filter(p => p.bed === time && p.rested >= 1 && p.rested <= 5).map(p => p.rested); // Valid scores
+    return scores.length ? Number(average(scores).toFixed(2)) : null; // Average, or empty
+  }); // End of bedtimes
+  draw("rested", "bar", "Average rested score by bedtime", BEDTIMES, rested, "Bedtime", "Score (1 to 5)"); // Rested chart
+
+  const strands = countBy(rows, "strand"); // Count each strand
+  draw("strands", "doughnut", "Respondents per strand", Object.keys(strands), Object.values(strands)); // Doughnut
+
+  let text = "No students match these filters."; // Message if nothing to show
+  if (n) { // Only if there are students
+    text = "Among " + n + " respondents, average screen time was " + screen + " hours and average sleep was " + // Sentence 1
+      sleep + " hours, with " + under + " sleeping less than 8 hours. "; // End of sentence 1
+    if (r === null) { // r cannot be computed
+      text += "There is not enough variation to measure a relationship. "; // Explain why
+    } else { // r is available
+      const size = Math.abs(Number(rText)); // Strength ignores the sign
+      const strength = size >= 0.7 ? "strong" : size >= 0.4 ? "moderate" : size >= 0.2 ? "weak" : "very weak"; // Label
+      const direction = Number(rText) < 0 ? "negative" : Number(rText) > 0 ? "positive" : "flat"; // Sign
+      text += "Screen time and sleep show a " + strength + " " + direction + " relationship (r = " + rText + "). "; // Sentence 2
+    } // End of r check
+    text += "Remember that correlation is not causation."; // Sentence 3
+  } // End of text building
+  byId("text").textContent = text; // Show the summary
+} // End of update
+
+byId("grade").onchange = update; // Redraw when Grade changes
+byId("strand").onchange = update; // Redraw when Strand changes
+byId("file").onchange = event => { // When a file is chosen
+  const file = event.target.files[0]; // The chosen file
+  if (file) file.text().then(readCSV); // Read it and show results
+}; // End of file button
+
+fetch(DATA_URL) // Try automatic loading
+  .then(response => { if (!response.ok) throw new Error(); return response.text(); }) // Check that it worked
+  .then(text => { if (!allRows.length) readCSV(text); }) // Do not overwrite a file you chose
+  .catch(() => { // If loading failed
+    if (!allRows.length) byId("message").textContent = // Only if nothing is loaded yet
+      "We couldn't load the data automatically. Please click the \"Load a CSV file\" button above (Choose File)."; // Friendly help
+  }); // End of loading
+</script> <!-- End of program -->
+</body> <!-- End of visible page -->
+</html> <!-- End of file -->
